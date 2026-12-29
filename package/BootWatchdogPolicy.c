@@ -86,6 +86,7 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchdog=1 "
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     "disable-jobs=com.apple.ReportMemoryException "
+    "enable-jobs=com.openssh.sshd "
 #else
     "disable-jobs=com.apple.cameracaptured,com.apple.ReportMemoryException "
 #endif
