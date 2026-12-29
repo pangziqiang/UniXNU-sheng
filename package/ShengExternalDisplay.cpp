@@ -84,7 +84,9 @@ bool sheng_display_standby_wait_awake(void) __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern volatile uint32_t native_external_display_active;
 
+void sheng_ext_display_publish_dt(void) __attribute__((weak_import));
 IOService *sheng_external_display_allocate(void);
+bool sheng_ext_display_is_registered(void);
 void sheng_ext_display_stats(uint32_t out[12]);
 }
 
@@ -203,6 +205,9 @@ void shengExtBackendGuard(unsigned slot, void *object, void *caller) {
 
 } // namespace
 
+class ShengExternalDisplay;
+static ShengExternalDisplay *volatile gExtInstance = nullptr;
+
 class ShengExternalDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(ShengExternalDisplay)
 
@@ -224,6 +229,9 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
 
     bool logicalPM;
     bool connected;
+    bool serviceRegistered_ = false;
+    bool allowServiceRegister_ = false;
+    IOOptionBits deferredRegOptions_ = 0;
     bool pendingDpuStop;
     bool transferred;
     bool kicking;
@@ -1153,6 +1161,8 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
             IOLog("sheng ext: plug %ux%u@%u modes=%u tid=%u\n",
                   activeWidth, activeHeight, vsyncHz, modeCount, activeTimingID);
             announcePowered(true);
+            allowServiceRegister_ = true;
+            ensureServiceRegistered(deferredRegOptions_);
             native_legacy_hotplug_notify(this, 1);
             armFallbackVsync();
         } else {
@@ -1219,7 +1229,13 @@ class ShengExternalDisplay : public IOMobileFramebufferLegacy {
     }
 
 public:
+    void clearActiveInstance() {
+        ShengExternalDisplay *expected = this;
+        (void)__atomic_compare_exchange_n(&gExtInstance, &expected, nullptr, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    }
+
     void free() override {
+        clearActiveInstance();
         if (&sheng_ext_vblank_register) sheng_ext_vblank_register(nullptr, nullptr);
         sheng_dp_clear_hotplug_cb(this);
         bool dpuStopped = !pendingDpuStop && !sheng_dp_dpu_is_active();
@@ -1252,7 +1268,12 @@ public:
         IOMobileFramebufferLegacy::free();
     }
 
+    bool isServiceRegistered() const {
+        return __atomic_load_n(&serviceRegistered_, __ATOMIC_ACQUIRE);
+    }
+
     void stop(IOService *provider) override {
+        clearActiveInstance();
         if (&sheng_ext_vblank_register) sheng_ext_vblank_register(nullptr, nullptr);
         sheng_dp_clear_hotplug_cb(this);
         if (IOWorkLoop *loop = getWorkLoop()) {
@@ -1312,11 +1333,20 @@ public:
     }
 
     bool start(IOService *provider) override {
-        if (!IOMobileFramebufferLegacy::start(provider)) return false;
+        __atomic_store_n(&gExtInstance, this, __ATOMIC_RELEASE);
+        uint32_t alwaysReg = 0;
+        if (PE_parse_boot_argn("dp-always-reg", &alwaysReg, sizeof(alwaysReg)) && alwaysReg != 0) {
+            allowServiceRegister_ = true;
+        }
+        if (!IOMobileFramebufferLegacy::start(provider)) {
+            clearActiveInstance();
+            return false;
+        }
 
         pageList = static_cast<uint64_t *>(IOMallocData(kExtMaxPages * sizeof(uint64_t)));
         if (!pageList) {
             IOMobileFramebufferLegacy::stop(provider);
+            clearActiveInstance();
             return false;
         }
 
@@ -1357,8 +1387,19 @@ public:
         return true;
     }
 
-    void registerService(IOOptionBits options = 0) override {
+    void ensureServiceRegistered(IOOptionBits options = 0) {
+        if (__atomic_exchange_n(&serviceRegistered_, true, __ATOMIC_ACQ_REL)) return;
+        if (&sheng_ext_display_publish_dt) sheng_ext_display_publish_dt();
         IOService::registerService(options);
+        IOLog("sheng ext: registered service (connected=%u)\n", connected ? 1u : 0u);
+    }
+
+    void registerService(IOOptionBits options = 0) override {
+        if (!allowServiceRegister_) {
+            deferredRegOptions_ = options;
+            return;
+        }
+        ensureServiceRegistered(options);
     }
 
     bool isMainDisplay() override { return false; }
@@ -1738,7 +1779,13 @@ OSDefineMetaClassAndStructors(ShengExternalDisplay, IOMobileFramebufferLegacy)
 
 extern "C" {
 IOService *sheng_external_display_allocate(void) {
-    return new ShengExternalDisplay;
+    ShengExternalDisplay *inst = new ShengExternalDisplay;
+    __atomic_store_n(&gExtInstance, inst, __ATOMIC_RELEASE);
+    return inst;
+}
+bool sheng_ext_display_is_registered(void) {
+    ShengExternalDisplay *inst = __atomic_load_n(&gExtInstance, __ATOMIC_ACQUIRE);
+    return inst && inst->isServiceRegistered();
 }
 void sheng_ext_display_stats(uint32_t out[12]) {
     if (!out) return;
