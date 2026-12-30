@@ -328,14 +328,16 @@ ramdisk_max_bytes = 199229440
 #    apps are recognized across separate APFS containers.
 # 4. AppPredictionClient +[ATXAppDisplayIdentifiers supportsAppWithRecord:] (26C5035r dyld_shared_cache_arm64e.11 +0x7389ac4):
 #    redirect URLByStandardizingPath to URLByResolvingSymlinksInPath so firmlinked user apps and Safari appear in Apps.app.
-# 5. libMobileGestalt MGIOKitHelper wait loop (26C5035r dyld_shared_cache_arm64e.01 +0x6a7aa00): the 5 s timeout for the
-#    absent AppleDiagnosticDataAccessReadOnly service becomes 1 s, shortening app start-up (Weather, ControlCenter, widgets).
+# 5. libMobileGestalt copySyscfgDictionary wait (26C5035r dyld_shared_cache_arm64e.01 +0x6a7adfc): only the fallback wait
+#    for the absent AppleDiagnosticDataAccessReadOnly service is 5 s. It blocks the calling app's main thread long
+#    enough for LaunchServices' open-URL AppleEvent to time out and fall back to the default browser. Set this call
+#    site's timeout argument to 0 s; leave the generic MGIOKitHelper wait loop and other service waits unchanged.
 "text_fixups" = [
   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
   "dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a",
   "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
   "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
-  "dyld_shared_cache_arm64e.01,6a7aa00,684240b9,28008052",
+  "dyld_shared_cache_arm64e.01,6a7adfc,a1008052,01008052",
 ]
 
 ["os_overrides"."macos-27.3-26C5035r"."payload"."install"]
